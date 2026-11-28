@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Q-VGM: Q-Guided Value-Gradient Matching for Offline-to-Online RL of Flow-Matching VLA Policies</title>
+  <meta name="description" content="Q-VGM: a BPTT-free, off-policy RL method that fine-tunes flow-matching VLA policies with a learned critic through local velocity matching." />
+  <meta property="og:title" content="Q-VGM: Q-Guided Value-Gradient Matching" />
+  <meta property="og:description" content="Offline-to-online RL for flow-matching VLA policies without backpropagating through the denoising chain." />
+  <meta property="og:image" content="static/figures/qvgm_overview_v2.png" />
+
+  <!-- Google Fonts -->
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;700&family=Noto+Sans:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet" />
+  <!-- Bulma -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bulma@0.9.4/css/bulma.min.css" />
+  <!-- Font Awesome -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css" />
+  <!-- KaTeX -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+    onload="renderMathInElement(document.body, {
+      delimiters: [
+        {left: '$$', right: '$$', display: true},
+        {left: '$', right: '$',  display: false}
+      ],
+      throwOnError: false
+    });"></script>
+  <!-- Custom -->
+  <link rel="stylesheet" href="static/style.css" />
+</head>
+<body>
+
+<!-- ═══════════════ HERO ═══════════════ -->
+<section class="hero">
+  <div class="hero-body">
+    <div class="container is-max-desktop">
+      <div class="columns is-centered">
+        <div class="column has-text-centered">
+
+          <h1 class="title is-2 publication-title">
+            <span class="method-name">Q-VGM</span>: Q-Guided Value-Gradient Matching for<br>
+            Offline-to-Online RL of Flow-Matching VLA Policies
+          </h1>
+
+          <div class="is-size-5 publication-authors" style="margin-bottom:0.5rem;">
+            <span class="author-block">Ziqian Wang<sup>2</sup>,</span>
+            <span class="author-block">Rui Zhang<sup>2</sup>,</span>
+            <span class="author-block">Jiayu Sun<sup>1</sup>,</span>
+            <span class="author-block">Yitian Liu<sup>1</sup>,</span>
+            <span class="author-block">Xingjian Mao<sup>1</sup>,</span>
+            <span class="author-block">Minqian Wang<sup>2</sup>,</span>
+            <span class="author-block">Yao Mu<sup>1,†</sup></span>
+          </div>
+
+          <div class="is-size-6 publication-authors" style="margin-bottom:1.25rem; color:#555;">
+            <span class="author-block"><sup>1</sup>Shanghai Jiao Tong University</span>
+            &nbsp;&nbsp;
+            <span class="author-block"><sup>2</sup>University of Michigan, Ann Arbor</span>
+            &nbsp;&nbsp;
+            <span class="author-block"><sup>†</sup>Corresponding author</span>
+          </div>
+
+          <!-- Buttons -->
+          <div class="publication-links">
+            <span class="link-block">
+              <a href="https://arxiv.org/pdf/2606.08015" class="external-link button is-normal is-rounded is-dark">
+                <span class="icon"><i class="fas fa-file-pdf"></i></span>
+                <span>Paper</span>
+              </a>
+            </span>
+            <span class="link-block">
+              <a href="https://arxiv.org/abs/2606.08015" class="external-link button is-normal is-rounded is-dark">
+                <span class="icon"><i class="fas fa-book-open"></i></span>
+                <span>arXiv</span>
+              </a>
+            </span>
+            <span class="link-block">
+              <a class="external-link button is-normal is-rounded is-dark" disabled aria-disabled="true" title="Code coming soon">
+                <span class="icon"><i class="fab fa-github"></i></span>
+                <span>Code (Coming Soon)</span>
+              </a>
+            </span>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Teaser -->
+<section class="hero teaser">
+  <div class="container is-max-widescreen">
+    <div class="hero-body" style="padding-top:0; padding-bottom:2rem;">
+      <figure class="image">
+        <img class="fig-img" src="static/figures/qvgm_overview_v2.png"
+             alt="Q-VGM overview: critic-guided local velocity targets at late denoising steps instead of backpropagation through the denoising chain" />
+      </figure>
+      <p class="fig-caption" style="max-width:960px; margin-left:auto; margin-right:auto;">
+        <strong>Q-VGM at a glance.</strong> <em>Left:</em> Q-VGM moves the action expert along the critic
+        gradient $\nabla_A Q$ through a local velocity target at a late denoising step, whereas
+        backpropagating $\nabla_\theta Q$ through all $K$ denoising steps (BPTT) collapses training.
+        <em>Right:</em> a frozen $\pi_{0.5}$ backbone provides an RL token $z_{\mathrm{rl}}$ to an
+        action-sensitive chunk critic $Q(s,A)$; the reference look-forward $\hat x_1^{\mathrm{ref}}$ is
+        refined by up to $J$ normalized $Q$-gradient ascent steps, converted to a velocity target
+        $v_{\mathrm{ref}}+\widehat{\Delta v}_Q$, and matched by the action expert $v_\theta$ with
+        gradients flowing only through $v_\theta$.
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════ TL;DR ═══════════════ -->
+<section class="section" style="padding-top:1rem;">
+  <div class="container is-max-desktop">
+    <div class="tldr-box">
+      <h2 class="title is-3 section-heading tldr-heading has-text-centered">TL;DR</h2>
+      <p>
+        We propose <strong>Q-VGM (Q-Guided Value-Gradient Matching)</strong>, an
+        <strong>offline-to-online, off-policy RL</strong> method for fine-tuning flow-matching
+        vision-language-action (VLA) policies with a learned critic. Q-VGM converts
+        <strong>clean-action $Q$-gradients into local velocity targets</strong> at late denoising steps
+        and fine-tunes the pretrained action expert by velocity matching &mdash;
+        <strong>no backpropagation through the denoising chain</strong>, no action likelihoods, and
+        no critic at inference time.
+      </p>
+    </div>
+
+    <div class="stat-row">
+      <div class="stat">
+        <div class="num"><span class="from">84.6 →</span> 90.7%</div>
+        <div class="lbl">LIBERO average, offline<br>(150 rollouts per suite)</div>
+      </div>
+      <div class="stat">
+        <div class="num">98.4%</div>
+        <div class="lbl">LIBERO average after<br>online training</div>
+      </div>
+      <div class="stat">
+        <div class="num">5.3×</div>
+        <div class="lbl">fewer episodes than PPO<br>to reach 95% success</div>
+      </div>
+      <div class="stat">
+        <div class="num"><span class="from">66.7 →</span> 98.3%</div>
+        <div class="lbl">average success on three<br>real bimanual tasks</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<hr class="section-sep" />
+
+<!-- ═══════════════ MOTIVATION ═══════════════ -->
+<section class="section">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 section-heading">Why Off-Policy RL for Flow-Matching VLAs?</h2>
+    <div class="content">
+      <p>
+        The prevailing post-training recipe for VLA models is <strong>supervised fine-tuning (SFT)</strong>
+        on expert demonstrations. Its performance is bounded by the quality and coverage of those
+        demonstrations, while the abundant failed and suboptimal rollouts a policy produces carry no
+        learning signal. Reinforcement learning removes this bound by directly optimizing task success.
+      </p>
+      <p>
+        <strong>On-policy methods</strong> such as PPO need fresh rollouts for each optimization round and
+        discard them afterwards. That is tolerable in simulation but becomes the dominant cost on real
+        robots, where every episode is expensive. <strong>Off-policy value-based RL</strong> instead
+        stores all experience in a replay buffer and reuses it to train a $Q$-function, and the same
+        machinery naturally spans an offline phase on previously collected data and an online phase on
+        fresh experience.
+      </p>
+      <p>
+        The remaining question is policy extraction: how do we use the
+        <strong>critic gradient $\nabla_A Q(s,A)$</strong> to improve a large pretrained flow-matching
+        action expert that generates actions through iterative denoising?
+      </p>
+    </div>
+  </div>
+</section>
+
+<hr class="section-sep" />
+
+<!-- ═══════════════ PROBLEM ═══════════════ -->
+<section class="section has-background-alt">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 section-heading">The Problem with Backpropagating Through Denoising</h2>
+
+    <div class="content">
+      <p>
+        Classical off-policy actor&ndash;critic methods such as TD3 and SAC adjust the policy parameters
+        to ascend the critic along its action gradient. A flow-matching policy produces its action
+        chunk by integrating a velocity field over $K$ denoising steps,
+      </p>
+      $$x_{\tau_{k+1}} \;=\; x_{\tau_k} + (\tau_{k+1}-\tau_k)\,v_\theta(x_{\tau_k},\tau_k,c), \qquad x_0\sim\mathcal{N}(0,I),\quad A = x_1,$$
+      <p>
+        so the same update requires differentiating $Q(s, A)$ through the entire sampler.
+      </p>
+    </div>
+
+    <div class="method-box negative-red">
+      <p class="box-title">✗&ensp;The Direct Approach: BPTT Gradient $\nabla_\theta\, Q\big(s,\ \mathrm{ODE}_\theta(x_0)\big)$</p>
+      <p>
+        Backpropagation through time (BPTT) is <strong>costly at VLA scale</strong>, and the resulting
+        gradient contains <strong>products of denoising-step Jacobians</strong> that can amplify or
+        attenuate the critic signal and destabilize policy optimization.
+      </p>
+      <p>
+        In our VLA fine-tuning experiments this update produces <strong>exploding actor gradients and
+        training collapse</strong>: the BPTT-only variant of Diffusion-QL falls to 36.1% average success
+        on LIBERO, far below its 84.6% initialization.
+      </p>
+    </div>
+
+    <figure class="image" style="margin-bottom:0.75rem;">
+      <img class="fig-img bordered" src="static/figures/qvgm_vs_bptt.svg"
+           alt="Q-VGM vs BPTT-only Diffusion-QL: rollout success rate and actor gradient norm" />
+    </figure>
+    <p class="fig-caption">
+      <strong>Q-VGM vs. Diffusion-QL (BPTT only)</strong> on LIBERO-Long task 2: rollout success rate
+      with exploration noise (left) and actor gradient norm before clipping (right). The BPTT-only
+      update collapses, with actor gradient norms an order of magnitude above Q-VGM's.
+    </p>
+
+    <div class="method-box negative-orange">
+      <p class="box-title">✗&ensp;A Mismatch: The Critic Only Knows Clean Actions</p>
+      <p>
+        The critic is trained to evaluate <strong>clean action chunks</strong>, whereas the pretrained
+        VLA generates actions through intermediate noisy states. Guidance rules that query the critic
+        at noisy actions ask it for gradients away from its training data, and adjoint-based targets
+        still need step-wise vector&ndash;Jacobian products through the reference velocity field. We
+        instead want a way to turn clean-action value gradients into <strong>local velocity
+        supervision</strong>.
+      </p>
+    </div>
+  </div>
+</section>
+
+<hr class="section-sep" />
+
+<!-- ═══════════════ METHOD ═══════════════ -->
+<section class="section">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 section-heading">Our Method: Q-Guided Value-Gradient Matching (Q-VGM)</h2>
+
+    <div class="content">
+      <p>
+        Q-VGM takes an <strong>optimal-control view of denoising</strong>. We add a velocity correction
+        $\Delta v$ to a reference policy's denoising dynamics,
+        $\dot x_\tau = v_{\mathrm{ref}}(x_\tau,\tau) + \Delta v(x_\tau,\tau)$, and ask for the
+        correction that maximizes the terminal score $Q(s, x_1)$ while penalizing deviation from the
+        reference:
+      </p>
+      $$V(x,\tau) \;=\; \sup_{\Delta v}\left[\,Q(s,x_1) \;-\; \frac{\rho}{2}\int_\tau^1 \big\|\Delta v(x_u,u)\big\|_2^2\,du\right].$$
+      <p>
+        The Hamilton&ndash;Jacobi&ndash;Bellman equation gives the optimal correction in closed form as
+        the gradient of this denoising-time value function:
+      </p>
+      $$\Delta v^\star(x,\tau) \;=\; \frac{1}{\rho}\,\nabla_x V(x,\tau).$$
+      <p>
+        $V$ is defined at intermediate denoising states, but the critic only evaluates clean actions.
+        We connect the two through a <strong>one-step Euler look-forward</strong> with the reference
+        policy,
+      </p>
+      $$\hat x_1^{\mathrm{ref}} \;=\; x_\tau + (1-\tau)\,v_{\mathrm{ref}}(x_\tau,\tau),$$
+      <p>
+        and show that, near the end of denoising, the optimal correction is the clean-action
+        $Q$-gradient at this look-forward endpoint up to a vanishing error:
+      </p>
+      <strong>
+      $$\Delta v^\star(x_\tau,\tau) \;=\; \frac{1}{\rho}\,\nabla_A Q\big(s,\hat x_1^{\mathrm{ref}}\big) \;+\; O(1-\tau).$$
+      </strong>
+      <p>
+        Because the error vanishes as $\tau\to 1$, Q-VGM builds critic-guided corrections
+        <strong>only at the last $M$ denoising steps</strong>, without ever differentiating through
+        $v_{\mathrm{ref}}$.
+      </p>
+    </div>
+
+    <div class="method-box positive-green">
+      <p class="box-title">✓&ensp;Critic-Guided Velocity Matching</p>
+      <p>
+        At each late step, the look-forward endpoint is refined by up to $J$ small
+        <strong>normalized $Q$-gradient ascent</strong> steps with a <strong>keep-best gate</strong>, the
+        accepted displacement is converted to a velocity target, and the action expert is trained to
+        match it:
+      </p>
+      $$\widehat{\Delta v}_Q \;=\; \frac{\hat x_1^{Q}-\hat x_1^{\mathrm{ref}}}{1-\tau_k},
+      \qquad
+      \mathcal{L}_{\mathrm{align}} \;=\; \sum_{k=K-M}^{K-1}\Big\|\,\big(v_\theta - v_{\mathrm{ref}}\big)(x_{\tau_k},\tau_k) \;-\; \widehat{\Delta v}_Q(x_{\tau_k},\tau_k)\Big\|_2^2 .$$
+      <p>
+        Denoising states and targets are detached, so <strong>gradients flow only through the local
+        prediction $v_\theta$</strong>. At inference the policy samples with the fine-tuned velocity
+        field alone &mdash; critic guidance is fully amortized into the action expert.
+      </p>
+    </div>
+
+    <div class="algo-box" style="margin: 1.5rem 0;">
+      <div class="algo-title">Algorithm — Q-VGM Actor Update (BPTT-free)</div>
+      <div><strong>Input:</strong> actor $v_\theta$, reference $v_{\mathrm{ref}}$, critic $Q$, buffer $\mathcal{D}$, late steps $M$, ascent steps $J$, step length $\alpha$</div>
+      <div>$s \sim \mathcal{D},\quad x_0 \sim \mathcal{N}(0, I)$; denoise with $v_\theta$ to get $x_{\tau_0},\ldots,x_{\tau_K}$ <span class="comment">// no grad</span></div>
+      <div><strong>for</strong> each late step $k = K-M,\, \ldots,\, K-1$ <strong>do</strong></div>
+      <div class="i1">$\hat x_1^{\mathrm{ref}} \leftarrow x_{\tau_k} + (1-\tau_k)\,v_{\mathrm{ref}}(x_{\tau_k},\tau_k,c)$ <span class="comment">// one-step look-forward</span></div>
+      <div class="i1">$\hat x_1^{Q} \leftarrow \hat x_1^{\mathrm{ref}}$</div>
+      <div class="i1"><strong>repeat</strong> up to $J$ times</div>
+      <div class="i2">$x' \leftarrow \hat x_1^{Q} + \alpha\, \nabla_A Q(s,\hat x_1^{Q}) \,/\, \|\nabla_A Q(s,\hat x_1^{Q})\|_2$ <span class="comment">// normalized Q-ascent</span></div>
+      <div class="i2"><strong>if</strong> $Q(s,x') > Q(s,\hat x_1^{Q})$ <strong>then</strong> $\hat x_1^{Q} \leftarrow x'$ <strong>else break</strong> <span class="comment">// keep-best gate</span></div>
+      <div class="i1">$\ell_k \leftarrow \big\| (v_\theta - v_{\mathrm{ref}})(x_{\tau_k},\tau_k,c) - \mathrm{sg}\big[(\hat x_1^{Q}-\hat x_1^{\mathrm{ref}})/(1-\tau_k)\big] \big\|_2^2$</div>
+      <div><strong>end for</strong></div>
+      <div>update $\theta$ to minimize $\sum_k \ell_k$ <span class="comment">// gradients only through local $v_\theta$</span></div>
+    </div>
+
+    <h3 class="title is-4 sub-heading">Why Normalized Steps with a Keep-Best Gate?</h3>
+    <div class="content">
+      <p>
+        For a critic learned from limited robot experience, the raw $Q$-gradient norm does not say how
+        far its local guidance can be trusted. A fixed gradient coefficient can push the endpoint into
+        action regions poorly covered by the replay buffer. Small normalized steps decouple the update
+        length from the gradient magnitude, the gate accepts a step only if it strictly increases the
+        estimated $Q$-value, and the total endpoint displacement is bounded by $J\alpha$.
+      </p>
+    </div>
+
+    <h3 class="title is-4 sub-heading">An Offline-to-Online Framework Around One Critic</h3>
+    <div class="content">
+      <p>
+        The same actor objective is used in both phases; only the critic backup and the reference
+        policy change.
+      </p>
+    </div>
+
+    <div class="fig-three-col" style="margin:1.25rem 0 0;">
+      <div class="method-box neutral">
+        <p class="box-title">Action-Sensitive Chunk Critic</p>
+        <p>
+          A chunk-level critic $Q(s,A)$ reads a compact <strong>RL token</strong> $z_{\mathrm{rl}}$
+          compressed from the frozen $\pi_{0.5}$ prefix. The action chunk is
+          <strong>re-injected at every hidden layer</strong> to keep $\nabla_A Q$ reliable.
+        </p>
+      </div>
+      <div class="method-box neutral">
+        <p class="box-title">Offline: IQL Backup</p>
+        <p>
+          A fixed buffer of exploratory rollouts from the pretrained policy, with the pretrained policy
+          as reference. The in-support target
+          $y = r + \gamma^H(1-d)\,V_{\mathrm{IQL}}(s')$ avoids value over-estimation.
+        </p>
+      </div>
+      <div class="method-box neutral">
+        <p class="box-title">Online: TD Backup</p>
+        <p>
+          Training resumes from the offline actor, critic and buffer. The target switches to
+          $y = r + \gamma^H(1-d)\,\bar Q(s',A')$ with $A'$ from the current policy, and the reference
+          follows the actor by <strong>EMA</strong>.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<hr class="section-sep" />
+
+<!-- ═══════════════ RESULTS ═══════════════ -->
+<section class="section has-background-alt">
+  <div class="container is-max-desktop">
+    <h2 class="title is-3 section-heading">Results</h2>
+
+    <!-- LIBERO -->
+    <h3 class="title is-4 sub-heading" style="margin-top:0;">Offline and Online Fine-Tuning on LIBERO</h3>
+    <div class="content">
+      <p style="margin-bottom:1rem;">
+        All methods start from the same few-shot-SFT $\pi_{0.5}$ checkpoint. Offline methods share one
+        buffer of <strong>150 self-generated rollout episodes per suite</strong> &mdash; no extra
+        demonstrations &mdash; and, where a critic is needed, the same critic. Offline Q-VGM
+        <strong>outperforms every offline baseline</strong>, including filtered behavior supervision,
+        Best-of-$N$ selection and test-time $Q$ guidance. Continuing online, Q-VGM reaches
+        <strong>98.4%</strong>, above PPO (97.4%) and above $\pi_{0.5}$ fine-tuned on the full
+        demonstration dataset (96.9%).
+      </p>
+    </div>
+
+    <div class="table-wrap">
+      <table class="results">
+        <thead>
+          <tr><th>Method</th><th>Spatial</th><th>Object</th><th>Goal</th><th>Long</th><th>Avg</th></tr>
+        </thead>
+        <tbody>
+          <tr class="group"><td colspan="6">Full-dataset SFT</td></tr>
+          <tr><td>Octo</td><td>78.9</td><td>85.7</td><td>84.6</td><td>51.1</td><td>75.1</td></tr>
+          <tr><td>OpenVLA</td><td>84.7</td><td>88.4</td><td>79.2</td><td>53.7</td><td>76.5</td></tr>
+          <tr><td>OpenVLA-OFT</td><td>91.6</td><td>95.3</td><td>90.6</td><td>86.5</td><td>91.0</td></tr>
+          <tr><td>$\pi_0$-FAST</td><td>96.4</td><td>96.8</td><td>88.6</td><td>60.2</td><td>85.5</td></tr>
+          <tr><td>$\pi_0$</td><td>96.8</td><td>98.8</td><td>95.8</td><td>85.2</td><td>94.2</td></tr>
+          <tr><td>$\pi_{0.5}$</td><td>98.8</td><td>98.2</td><td>98.0</td><td>92.4</td><td>96.9</td></tr>
+
+          <tr class="group"><td colspan="6">Few-shot SFT (initialization)</td></tr>
+          <tr><td>$\pi_{0.5}$ few-shot SFT</td><td>77.6</td><td>97.0</td><td>86.2</td><td>77.6</td><td>84.6</td></tr>
+
+          <tr class="group"><td colspan="6">Few-shot SFT + offline RL (150 rollout episodes per suite)</td></tr>
+          <tr><td>Filtered BC*</td><td>78.3<span class="pm"> ±0.7</span></td><td>97.1<span class="pm"> ±0.9</span></td><td>86.5<span class="pm"> ±1.8</span></td><td>78.5<span class="pm"> ±1.1</span></td><td>85.1<span class="pm"> ±0.6</span></td></tr>
+          <tr><td>RECAP</td><td>79.9<span class="pm"> ±2.1</span></td><td>97.5<span class="pm"> ±0.8</span></td><td>87.8<span class="pm"> ±0.9</span></td><td>79.1<span class="pm"> ±2.4</span></td><td>86.1<span class="pm"> ±0.7</span></td></tr>
+          <tr><td>Best-of-$N$ ($N{=}8$)</td><td>80.1<span class="pm"> ±2.0</span></td><td>97.0<span class="pm"> ±0.9</span></td><td>87.5<span class="pm"> ±1.8</span></td><td>81.3<span class="pm"> ±1.3</span></td><td>86.5<span class="pm"> ±1.1</span></td></tr>
+          <tr><td>QFQL (test-time)</td><td>84.5<span class="pm"> ±1.9</span></td><td>97.1<span class="pm"> ±0.3</span></td><td>88.2<span class="pm"> ±1.7</span></td><td>80.2<span class="pm"> ±2.3</span></td><td>87.5<span class="pm"> ±1.2</span></td></tr>
+          <tr class="ours"><td>Q-VGM (offline)</td><td>88.9<span class="pm"> ±1.4</span></td><td>98.1<span class="pm"> ±0.7</span></td><td>92.2<span class="pm"> ±1.2</span></td><td>83.6<span class="pm"> ±1.5</span></td><td>90.7<span class="pm"> ±0.5</span></td></tr>
+
+          <tr class="group"><td colspan="6">Few-shot SFT + online RL</td></tr>
+          <tr><td>Diffusion-QL</td><td>71.3<span class="pm"> ±4.5</span></td><td>86.5<span class="pm"> ±3.4</span></td><td>82.7<span class="pm"> ±3.9</span></td><td>70.1<span class="pm"> ±5.4</span></td><td>77.7<span class="pm"> ±3.2</span></td></tr>
+          <tr><td>Diffusion-QL (BPTT only)</td><td>33.4<span class="pm"> ±8.3</span></td><td>41.1<span class="pm"> ±10.2</span></td><td>36.9<span class="pm"> ±9.3</span></td><td>32.8<span class="pm"> ±10.2</span></td><td>36.1<span class="pm"> ±5.6</span></td></tr>
+          <tr><td>Filtered BC*</td><td>84.7<span class="pm"> ±1.9</span></td><td>99.1<span class="pm"> ±0.6</span></td><td>92.4<span class="pm"> ±1.6</span></td><td>85.0<span class="pm"> ±2.2</span></td><td>90.3<span class="pm"> ±0.8</span></td></tr>
+          <tr><td>PPO (flow-SDE)</td><td>98.9<span class="pm"> ±0.6</span></td><td>99.9<span class="pm"> ±0.1</span></td><td>97.7<span class="pm"> ±0.9</span></td><td>93.1<span class="pm"> ±0.8</span></td><td>97.4<span class="pm"> ±0.3</span></td></tr>
+          <tr class="ours"><td>Q-VGM (online)</td><td>99.8<span class="pm"> ±0.2</span></td><td>99.9<span class="pm"> ±0.1</span></td><td>99.4<span class="pm"> ±0.6</span></td><td>94.6<span class="pm"> ±0.3</span></td><td>98.4<span class="pm"> ±0.2</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="fig-caption" style="margin-bottom:2.5rem;">
+      <strong>LIBERO success rate (%)</strong> without exploration noise (50 episodes per task, 500 per
+      suite). Offline and online methods report mean ± std over three training seeds.
+      *Filtered BC imitates successful policy-generated trajectories.
+    </p>
+
+    <!-- Sample efficiency -->
+    <h3 class="title is-4 sub-heading">Sample Efficiency vs. On-Policy RL</h3>
+    <div class="content">
+      <p style="margin-bottom:1rem;">
+        Because Q-VGM reuses all experience from a replay buffer, it needs far fewer environment
+        episodes than PPO. To reach a 95% rollout success rate, PPO uses
+        <strong>4.43&ndash;6.14× as many episodes</strong> across the four suites &mdash;
+        <strong>5.3× on average</strong> &mdash; even counting Q-VGM's 150 offline rollouts.
+      </p>
+    </div>
+    <div class="fig-asym-col" style="margin-bottom:2.5rem;">
+      <div>
+        <img class="fig-img bordered" src="static/figures/four_task_sample_efficiency.svg"
+             alt="Sample efficiency curves of Q-VGM and PPO on four LIBERO suites" />
+        <p class="fig-caption">
+          <strong>Learning curves on LIBERO.</strong> One training run per method with the same random
+          seed; rollout success rate with exploration noise.
+        </p>
+      </div>
+      <div>
+        <div class="table-wrap">
+          <table class="results">
+            <thead>
+              <tr><th>Suite</th><th>Q-VGM</th><th>PPO</th><th>Ratio</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Spatial</td><td>3,968.7</td><td>21,269.3</td><td><strong>5.36×</strong></td></tr>
+              <tr><td>Object</td><td>1,152.7</td><td>7,072.0</td><td><strong>6.14×</strong></td></tr>
+              <tr><td>Goal</td><td>1,291.3</td><td>5,717.3</td><td><strong>4.43×</strong></td></tr>
+              <tr><td>Long</td><td>2,518.0</td><td>13,770.7</td><td><strong>5.47×</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="fig-caption">
+          <strong>Episode budgets for 95% rollout success</strong>, mean over three training seeds.
+        </p>
+      </div>
+    </div>
+
+    <!-- Real robot -->
+    <h3 class="title is-4 sub-heading">Real-World Bimanual Manipulation</h3>
+    <div class="content">
+      <p style="margin-bottom:1rem;">
+        We evaluate offline Q-VGM on three real bimanual tasks. $\pi_{0.5}$ is initialized by few-shot
+        SFT with 10 demonstrations per task, then collects <strong>100 rollout episodes per task</strong>
+        for the offline phase. Q-VGM improves success on all three tasks, from
+        <strong>40/60 to 59/60</strong> overall, outperforming all offline baselines.
+      </p>
+    </div>
+    <div class="fig-three-col" style="margin-bottom:1.5rem;">
+      <div>
+        <img class="fig-img photo" src="static/figures/real_handover_mic.jpg" alt="Real robot task: Handover Mic" />
+        <p class="photo-label">Handover Mic<span>12/20 → 19/20</span></p>
+      </div>
+      <div>
+        <img class="fig-img photo" src="static/figures/real_grasp_cup.jpg" alt="Real robot task: Pick Cup" />
+        <p class="photo-label">Pick Cup<span>15/20 → 20/20</span></p>
+      </div>
+      <div>
+        <img class="fig-img photo" src="static/figures/real_move_pot.jpg" alt="Real robot task: Lift Pot" />
+        <p class="photo-label">Lift Pot<span>13/20 → 20/20</span></p>
+      </div>
+    </div>
+    <div class="columns is-centered">
+      <div class="column is-three-quarters">
+        <div class="table-wrap">
+          <table class="results">
+            <thead>
+              <tr><th>Method</th><th>Mic</th><th>Cup</th><th>Pot</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>SFT</td><td>12/20</td><td>15/20</td><td>13/20</td></tr>
+              <tr><td>Filtered BC*</td><td>15/20</td><td>17/20</td><td>15/20</td></tr>
+              <tr><td>RECAP</td><td>16/20</td><td>17/20</td><td>15/20</td></tr>
+              <tr><td>Best-of-$N$</td><td>15/20</td><td>16/20</td><td>18/20</td></tr>
+              <tr><td>Test-time $Q$ guidance (QFQL)</td><td>16/20</td><td>16/20</td><td>17/20</td></tr>
+              <tr class="ours"><td>Q-VGM (offline)</td><td>19/20</td><td>20/20</td><td>20/20</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="fig-caption">
+          <strong>Real-robot success</strong> (successes / 20 trials). All methods start from the same
+          few-shot SFT policy and use the same 100 rollout episodes per task.
+        </p>
+      </div>
+    </div>
+
+    <!-- Ablations -->
+    <h3 class="title is-4 sub-heading">Ablations</h3>
+    <div class="content">
+      <p style="margin-bottom:1rem;">
+        On LIBERO-Spatial, <strong>IQL is the strongest offline critic objective</strong> with the buffer,
+        state representation and actor update held fixed. Online, every component matters: matching at
+        all denoising steps instead of only late ones, dropping the keep-best gate, or building
+        targets from the current actor instead of a separate reference each
+        <strong>reduce success</strong> &mdash; the last one also makes training highly unstable.
+      </p>
+    </div>
+    <div class="fig-two-col">
+      <div>
+        <div class="table-wrap">
+          <table class="results">
+            <thead><tr><th>Offline critic objective</th><th>Spatial SR (%)</th></tr></thead>
+            <tbody>
+              <tr class="ours"><td>IQL (ours)</td><td>88.9</td></tr>
+              <tr><td>CQL</td><td>87.8</td></tr>
+              <tr><td>SARSA</td><td>87.0</td></tr>
+              <tr><td>Cal-QL</td><td>84.5</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="fig-caption"><strong>Offline critic objective.</strong></p>
+      </div>
+      <div>
+        <div class="table-wrap">
+          <table class="results">
+            <thead><tr><th>Online variant</th><th>Spatial SR (%)</th></tr></thead>
+            <tbody>
+              <tr class="ours"><td>Full Q-VGM</td><td>99.8</td></tr>
+              <tr><td>Matching at all denoising steps</td><td>96.2</td></tr>
+              <tr><td>Without keep-best (fixed $J$ steps)</td><td>95.0</td></tr>
+              <tr><td>Current actor for target construction</td><td>82.0</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="fig-caption"><strong>Online components.</strong></p>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<hr class="section-sep" />
+
+<!-- ═══════════════ BIBTEX ═══════════════ -->
+<section class="section">
+  <div class="container is-max-desktop">
+    <div class="columns is-centered">
+      <div class="column is-four-fifths">
+        <h2 class="title is-3 section-heading">BibTeX</h2>
+        <div class="bibtex-code">@article{wang2026qvgm,
+  title   = {Q-VGM: Q-Guided Value-Gradient Matching for Offline-to-Online RL
+             of Flow-Matching VLA Policies},
+  author  = {Wang, Ziqian and Zhang, Rui and Sun, Jiayu and Liu, Yitian and
+             Mao, Xingjian and Wang, Minqian and Mu, Yao},
+  journal = {arXiv preprint arXiv:2606.08015},
+  year    = {2026},
+}</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer class="footer" style="padding:1.5rem;">
+  <div class="content has-text-centered" style="font-size:0.88rem; color:#999;">
+    Website template inspired by
+    <a href="https://nerfies.github.io" target="_blank">Nerfies</a>
+    under a <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank">CC BY-SA 4.0</a> license.
+  </div>
+</footer>
+
+</body>
+</html>
